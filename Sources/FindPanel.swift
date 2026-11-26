@@ -114,8 +114,26 @@ final class FindPanel: NSObject, NSWindowDelegate {
     }
 
     private var template: String {
-        regexCheck.state == .on ? replaceField.stringValue
+        regexCheck.state == .on ? Self.regexTemplate(replaceField.stringValue)
             : NSRegularExpression.escapedTemplate(for: replaceField.stringValue)
+    }
+
+    /// 置換文字列の \n・\t を改行・タブにする（秀丸と同じ書き方）。
+    /// NSRegularExpression のテンプレートは「\x」を「x」そのものとして扱うので、ここで先に変換する。
+    /// \\ や \$ などはテンプレートの書き方のまま残す
+    static func regexTemplate(_ s: String) -> String {
+        var out = ""
+        var it = s.makeIterator()
+        while let c = it.next() {
+            guard c == "\\" else { out.append(c); continue }
+            guard let n = it.next() else { out.append("\\\\"); break }
+            switch n {
+            case "n": out.append("\n")
+            case "t": out.append("\t")
+            default: out.append("\\"); out.append(n)
+            }
+        }
+        return out
     }
 
     private func message(_ s: String) {
@@ -166,7 +184,9 @@ final class FindPanel: NSObject, NSWindowDelegate {
         guard let editor, let regex = makeRegex() else { return }
         let tv = editor.textView
         let sel = tv.selectedRange()
-        if let m = regex.firstMatch(in: tv.string, options: .anchored, range: sel), m.range == sel {
+        // 選択範囲の外も見えるようにして照合し直す（先読み・後読み・\b・^・$ が検索時と同じ結果になる）
+        let opts: NSRegularExpression.MatchingOptions = [.anchored, .withTransparentBounds, .withoutAnchoringBounds]
+        if let m = regex.firstMatch(in: tv.string, options: opts, range: sel), m.range == sel {
             let rep = regex.replacementString(for: m, in: tv.string, offset: 0, template: template)
             if tv.shouldChangeText(in: sel, replacementString: rep) {
                 tv.textStorage?.replaceCharacters(in: sel, with: rep)

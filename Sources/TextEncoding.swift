@@ -78,12 +78,14 @@ struct TextEncoding: Equatable {
         for enc in all where enc.bom && data.starts(with: enc.bomBytes) {
             if let s = enc.decode(data) { return (enc, s) }
         }
-        if let s = String(data: data, encoding: .utf8) { return (utf8, s) }
-
+        // JIS は 7 ビット（ASCII の範囲）だけでできていて UTF-8 としても読めてしまうため、UTF-8 より先に見る。
+        // 漢字への切り替え（ESC $ @ / ESC $ B）か半角カナ・ローマ字への切り替え（ESC ( I / ESC ( J）があれば JIS
         let hasHighBytes = data.contains { $0 >= 0x80 }
-        if !hasHighBytes, data.contains(0x1B), let s = String(data: data, encoding: .iso2022JP) {
+        if !hasHighBytes, Self.hasJISEscape(data), let s = String(data: data, encoding: .iso2022JP) {
             return (all[4], s)
         }
+
+        if let s = String(data: data, encoding: .utf8) { return (utf8, s) }
 
         let sjis = String(data: data, encoding: .shiftJIS)
         let euc = String(data: data, encoding: .japaneseEUC)
@@ -97,5 +99,17 @@ struct TextEncoding: Equatable {
         default:
             return (utf8, String(decoding: data, as: UTF8.self))
         }
+    }
+
+    private static func hasJISEscape(_ data: Data) -> Bool {
+        let b = [UInt8](data)
+        guard b.count >= 3 else { return false }
+        for i in 0..<(b.count - 2) where b[i] == 0x1B {
+            switch (b[i + 1], b[i + 2]) {
+            case (0x24, 0x40), (0x24, 0x42), (0x28, 0x49), (0x28, 0x4A): return true
+            default: continue
+            }
+        }
+        return false
     }
 }

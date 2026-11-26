@@ -20,6 +20,37 @@ final class LineIndex {
         starts = r
     }
 
+    /// 編集された部分だけ直す（全文を数え直さない）。
+    /// r は編集後の本文での範囲、d は長さの増減。編集前の範囲は [r.location, r.location + r.length - d)
+    func applyEdit(_ s: NSString, editedRange r: NSRange, delta d: Int) {
+        let oldEnd = NSMaxRange(r) - d
+        // 編集前の範囲にあった改行の次の行頭（r.location より後、oldEnd 以下）を取り除く
+        let lo = firstIndex(after: r.location)
+        var hi = lo
+        while hi < starts.count && starts[hi] <= oldEnd { hi += 1 }
+
+        var added: [Int] = []
+        if r.length > 0 {
+            var buf = [unichar](repeating: 0, count: r.length)
+            s.getCharacters(&buf, range: r)
+            for i in 0..<r.length where buf[i] == 10 { added.append(r.location + i + 1) }
+        }
+        if d != 0 {
+            for i in hi..<starts.count { starts[i] += d }
+        }
+        starts.replaceSubrange(lo..<hi, with: added)
+    }
+
+    /// starts[i] > offset となる最初の i
+    private func firstIndex(after offset: Int) -> Int {
+        var lo = 0, hi = starts.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if starts[mid] > offset { hi = mid } else { lo = mid + 1 }
+        }
+        return lo
+    }
+
     /// offset を含む行（0 始まり）
     func line(at offset: Int) -> Int {
         var lo = 0, hi = starts.count - 1
@@ -36,7 +67,8 @@ final class InvisibleLayoutManager: NSLayoutManager {
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard Prefs.showInvisibles, let storage = textStorage, let tc = textContainers.first else { return }
-        let ns = storage.string as NSString
+        // storage.string は呼ぶたびに全文をコピーするので、コピーしない mutableString を使う
+        let ns = storage.mutableString
         let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         let font = Prefs.font
         let markFont = NSFont(name: font.fontName, size: font.pointSize * 0.85) ?? font
@@ -124,10 +156,11 @@ final class LineNumberRuler: NSRulerView {
         return NSFont(name: f.fontName, size: max(f.pointSize - 2, 9)) ?? f
     }
 
+    /// 行番号を隠しているときは太さ 0（ルーラーは片方だけ消せないため）
     func updateThickness() {
         let digits = max(String(editor?.lineIndex.count ?? 1).count, 3)
         let w = ("0" as NSString).size(withAttributes: [.font: labelFont]).width
-        let t = ceil(CGFloat(digits) * w + 14)
+        let t = Prefs.showLineNumbers ? ceil(CGFloat(digits) * w + 14) : 0
         if ruleThickness != t { ruleThickness = t }
     }
 
@@ -139,7 +172,7 @@ final class LineNumberRuler: NSRulerView {
 
         guard let editor, let tv = editor.textView as NSTextView?,
               let lm = tv.layoutManager, let tc = tv.textContainer else { return }
-        let ns = tv.string as NSString
+        let ns = editor.buffer
         let idx = editor.lineIndex
         let glyphRange = lm.glyphRange(forBoundingRect: tv.visibleRect, in: tc)
         let charRange = lm.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)

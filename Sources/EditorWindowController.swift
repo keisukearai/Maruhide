@@ -1,12 +1,16 @@
 import AppKit
 
-final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate {
+final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NSTextStorageDelegate {
     let textView: EditorTextView
     let scrollView = NSScrollView()
     let lineIndex = LineIndex()
     private(set) var charWidth: CGFloat = 8
     /// 全体の文字数（改行は数えない）。絵文字・結合文字も見た目の 1 文字で数える
     private var totalChars = 0
+    private var countWork: DispatchWorkItem?
+
+    /// 本文。textView.string は読むたびに全文をコピーするので、位置計算や描画ではこちらを使う
+    var buffer: NSString { textView.textStorage?.mutableString ?? "" }
     private var lineRuler: LineNumberRuler!
     private var columnRuler: ColumnRuler!
 
@@ -133,6 +137,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         let tv = textView
         tv.editor = self
         tv.delegate = self
+        tv.textStorage?.delegate = self
         tv.isRichText = false
         tv.importsGraphics = false
         tv.allowsUndo = true
@@ -186,7 +191,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         lineRuler.updateThickness()
         // ルーラーは片方だけ消せないため、非表示時は太さ 0 にする
         scrollView.rulersVisible = Prefs.showLineNumbers || Prefs.showRuler
-        if !Prefs.showLineNumbers { lineRuler.ruleThickness = 0 }
         columnRuler.ruleThickness = Prefs.showRuler ? 18 : 0
         scrollView.tile()
         refreshAll()
@@ -216,7 +220,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     func load(text: String) {
         textView.string = text
         applyPrefs()
-        lineIndex.rebuild(textView.string as NSString)
+        lineIndex.rebuild(buffer)
+        countWork?.cancel()
         countChars()
         lineRuler.updateThickness()
         textView.setSelectedRange(NSRange(location: 0, length: 0))
@@ -224,11 +229,30 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         updateStatus()
     }
 
+    /// 本文が変わるたびに、変わった範囲だけ行の位置を直す
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        lineIndex.applyEdit(textStorage.mutableString, editedRange: editedRange, delta: delta)
+    }
+
     func textDidChange(_ notification: Notification) {
-        lineIndex.rebuild(textView.string as NSString)
-        countChars()
+        scheduleCount()
         lineRuler.updateThickness()
         refreshAll()
+    }
+
+    /// 文字数は書記素（見た目の 1 文字）単位で数えるため全文を見る必要がある。
+    /// 大きい文書では打鍵ごとに数えず、入力が 0.3 秒止まってから数える
+    private func scheduleCount() {
+        countWork?.cancel()
+        guard buffer.length > 200_000 else { countChars(); return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.countChars()
+            self?.updateStatus()
+        }
+        countWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     /// 改行は内部で LF 1 文字に揃えてあるので、行数 - 1 を引けば改行を除いた文字数になる
@@ -264,7 +288,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
     func lineFragmentRect(forCharacterAt i: Int) -> NSRect {
         guard let lm = textView.layoutManager, let storage = textView.textStorage else { return .zero }
         let len = storage.length
-        let lastIsNewline = len > 0 && (storage.string as NSString).character(at: len - 1) == 10
+        let lastIsNewline = len > 0 && storage.mutableString.character(at: len - 1) == 10
         if i >= len && (len == 0 || lastIsNewline) {
             lm.ensureLayout(forCharacterRange: NSRange(location: max(len - 1, 0), length: len == 0 ? 0 : 1))
             if lm.extraLineFragmentTextContainer != nil { return lm.extraLineFragmentRect }
@@ -285,7 +309,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
             let g = lm.glyphIndexForCharacter(at: i)
             return lm.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: tc).minX
         }
-        if len == 0 || (storage.string as NSString).character(at: len - 1) == 10 {
+        if len == 0 || storage.mutableString.character(at: len - 1) == 10 {
             return tc.lineFragmentPadding
         }
         let g = lm.glyphIndexForCharacter(at: len - 1)
@@ -298,7 +322,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         let len = storage.length
         let lineRect = lineFragmentRect(forCharacterAt: len)
         var x = lineRect.minX + (textView.textContainer?.lineFragmentPadding ?? 0)
-        if len > 0, (storage.string as NSString).character(at: len - 1) != 10,
+        if len > 0, storage.mutableString.character(at: len - 1) != 10,
            let lm = textView.layoutManager, let tc = textView.textContainer {
             let g = lm.glyphIndexForCharacter(at: len - 1)
             x = lm.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: tc).maxX + charWidth * 0.3
@@ -309,8 +333,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
 
     /// 表示桁（全角=2、タブ展開）。1 始まり
     private func displayColumn(lineStart: Int, caret: Int) -> Int {
-        let ns = textView.string as NSString
-        let s = ns.substring(with: NSRange(location: lineStart, length: caret - lineStart))
+        let s = buffer.substring(with: NSRange(location: lineStart, length: caret - lineStart))
         let tab = Prefs.tabWidth
         var col = 0
         for u in s.unicodeScalars {
@@ -334,7 +357,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSText
         let line = lineIndex.line(at: sel.location)
         let col = displayColumn(lineStart: lineIndex.starts[line], caret: sel.location)
         var text = "\(line + 1) 行、\(col) 列　　全 \(totalChars) 文字"
-        if sel.length > 0, let s = textView.string.substring(nsRange: sel) {
+        if sel.length > 0 {
+            let s = buffer.substring(with: sel)
             text += "　（\(s.count - s.filter { $0 == "\n" }.count) 文字選択）"
         }
         positionLabel.stringValue = text
