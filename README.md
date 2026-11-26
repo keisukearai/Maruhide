@@ -15,15 +15,72 @@ Mac 用の軽いテキストエディタです。Windows の定番テキスト�
 - ステータスバーに行・列・全体の文字数（改行を除く）
 - タブで複数の文書を表示、折り返し・タブ幅・文字サイズの切り替え
 
-## ビルド
+## 使えるようにするまで
 
-macOS 13 以降、Xcode のコマンドラインツールが必要です。
+完成品のアプリはリポジトリに入っていません。クローンしたあと、自分の Mac でビルドします。
+
+### 必要なもの
+
+- Apple シリコンの Mac（M1 以降）。Intel の Mac ではビルドできません
+- macOS 13 以降
+- Xcode、または Xcode のコマンドラインツール
+
+コマンドラインツールが入っているかは、ターミナルで次を実行すると分かります。バージョンが出れば入っています。
 
 ```bash
-./build.sh
+swiftc --version
 ```
 
-`build/丸秀.app` ができます。アイコンは `Icon/make_icon.swift` でビルド時に描いています。
+入っていなければ、次を実行して出てくる画面の指示に従ってください。
+
+```bash
+xcode-select --install
+```
+
+### 1. クローンしてビルドする
+
+```bash
+git clone https://github.com/keisukearai/Maruhide.git
+```
+
+```bash
+cd Maruhide && ./build.sh
+```
+
+最後に `built: …/build/丸秀.app` と出れば成功です。1 分ほどかかります。
+
+### 2. 起動する
+
+```bash
+open build/丸秀.app
+```
+
+Finder で `build/丸秀.app` をダブルクリックしても起動できます。
+
+### 3. アプリケーションフォルダに入れる（任意）
+
+Launchpad や Spotlight から起動したいときは、`/Applications` にコピーします。
+
+```bash
+ditto build/丸秀.app /Applications/丸秀.app
+```
+
+### 新しい版にするとき
+
+丸秀を終了（⌘Q）してから、次を実行します。
+
+```bash
+git pull && ./build.sh && ditto build/丸秀.app /Applications/丸秀.app
+```
+
+## うまくいかないとき
+
+- **`swiftc: command not found` などと出る**：コマンドラインツールが入っていません。`xcode-select --install` を実行してください。
+- **`Permission denied` で `./build.sh` が動かない**：`chmod +x build.sh` を実行してからやり直してください。
+- **ビルドした `.app` をほかの Mac に渡すと「開発元を確認できない」と出る**：配布用の署名をしていないためです。各自の Mac でビルドするか、受け取った側が Finder で右クリック →「開く」を選んでください。
+- **日本語と半角の桁がルーラーとずれる**：表示に Osaka 等幅を使っています。入っていない Mac では Menlo になり、全角の幅がずれます。Font Book で「Osaka」を探してダウンロードすると直ります。
+
+アイコンは `Icon/make_icon.swift` でビルドのたびに描いています。
 
 ## 主なキー操作
 
